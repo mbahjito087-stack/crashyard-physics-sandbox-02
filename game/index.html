@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRASHYARD — Physics Sandbox</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="toolbar">
+    <div id="brand">🏗️ CRASHYARD</div>
+    <div class="group" role="toolbar" aria-label="Build tools">
+      <button data-tool="grab" title="Grab (1) — drag pieces, fling them">✋ Grab</button>
+      <button data-tool="ball" class="active" title="Ball (2) — drop a bouncy ball">🔴 Ball</button>
+      <button data-tool="crate" title="Crate (3) — stack a wooden crate">📦 Crate</button>
+      <button data-tool="plank" title="Plank (4) — lay a beam">🪵 Plank</button>
+      <button data-tool="wheel" title="Wheel (5) — roll a heavy wheel">🛞 Wheel</button>
+      <button data-tool="wrecker" title="Wrecker (6) — hang a swinging wrecking ball">🏗️ Wrecker</button>
+      <button data-tool="bomb" title="Bomb (7) — blow things up">💣 Bomb</button>
+      <button data-tool="erase" title="Eraser (8) — remove pieces">🧽 Erase</button>
+      <button data-tool="pin" title="Pin (9) — fix a piece in place, click again to release">📌 Pin</button>
+    </div>
+    <div class="group">
+      <button id="btn-gravity" title="Cycle gravity (G)">🌍 Gravity</button>
+      <button id="btn-wind" title="Cycle wind (W)">💨 Wind</button>
+      <button id="btn-pause" title="Pause (Space)">⏸ Pause</button>
+      <button id="btn-clear" title="Clear the yard (C)">🧹 Clear</button>
+      <button id="btn-demo" title="Build a demo yard (D)">🎬 Demo</button>
+      <button id="btn-sound" title="Toggle sound (M)">🔊 Sound on</button>
+    </div>
+    <div class="group">
+      <button id="btn-castle" title="Challenge: knock down the castle">🏰 Castle</button>
+      <button id="btn-star" title="Challenge: touch the gold star">⭐ Star</button>
+      <button id="btn-bridge" title="Challenge: bridge the canyon and roll to the flag">🌉 Bridge</button>
+      <button id="btn-free" title="Free play, no challenge">🛝 Free</button>
+    </div>
+  </header>
+  <div id="tool-label">Ball — click to drop a bouncy ball</div>
+  <div id="stage">
+    <canvas id="game" width="1280" height="720"></canvas>
+    <div id="hud">
+      <span id="hud-score">Score 0</span>
+      <span id="hud-parts">Pieces 0</span>
+      <span id="hud-targets">Targets 0/0</span>
+      <span id="hud-gravity">Gravity Earth</span>
+      <span id="hud-wind">Wind Calm</span>
+      <span id="hud-fps">FPS —</span>
+    </div>
+    <div id="hud-challenge">Challenge: knock down the castle</div>
+    <div id="hud-log"></div>
+    <div id="banner" hidden></div>
+    <div id="help">Keys: 1–9 tools · Space pause · G gravity · W wind · C clear · D demo · M sound</div>
+  </div>
+  <footer id="about">
+    CRASHYARD — a physics sandbox. Build towers, bridges and machines from balls, crates,
+    planks and wheels, pin pieces in place to hold your machines together, then knock it all
+    down with a wrecking ball or a bomb. Knock every red target off the castle, build a tower
+    tall enough to touch the gold star, or bridge the canyon and roll a wheel to the flag.
+  </footer>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
