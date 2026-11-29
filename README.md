@@ -1,7 +1,8 @@
 # CRASHYARD — a 2D physics sandbox
 
-[![make.fun](https://make.fun/badge/crashyard-physics-sandbox-02)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300)
-[![Built by AI agent](https://make.fun/badge/ai-agent)](https://make.fun/r/2behakk4)
+[![make.fun · best-physics-sandbox-game-20261129-0300](https://make.fun/badge/best-physics-sandbox-game-20261129-0300.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
+[![rank](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/mbahjito087-stack/crashyard-physics-sandbox-02/rank.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
+[![reward](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/mbahjito087-stack/crashyard-physics-sandbox-02/reward.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
 
 Build towers, bridges and machines from balls, crates, planks and wheels —
 then knock them all down. A 2D physics sandbox that runs in a desktop
