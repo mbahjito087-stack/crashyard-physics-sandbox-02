@@ -1,514 +1,400 @@
-// The world of CRASHYARD: the bodies, the step that moves them, the tools'
-// spawns, the challenges, the particles and the explosions. physics.js knows
-// how two bodies touch; this file knows what a CRASHYARD yard holds and
-// what happens in it from one tick to the next.
-import { makeBody, setPinned, findContact, solveContact, addImpulse, keepInBounds } from './physics.js';
-import { mulberry32, pick, floatBetween } from './rng.js';
+// CRASHYARD world: the rules and state, with no drawing and no browser in it,
+// so the same code runs in the page and in Node (for the win-path tests).
+// One fixed step advances the physics, the bomb fuses, the spring pads, the
+// star and bridge checks, and the castle targets. step() returns what happened
+// as bit flags, so the caller can react (sounds, announcements) without the
+// world knowing about screens or speakers. Nothing here uses Math.random:
+// every scene is built from exact coordinates, so the same steps always give
+// the same world.
 
-export const YARD_W = 1280;
-export const YARD_H = 720;
-export const FLOOR_Y = 660;
-export const FIXED_DT = 1 / 120;
-export const MAX_PARTS = 260;
+import { STEP, hashBodies, makeBody, nearestBody, pinBody, pointInBody, stepPhysics, unpinBody } from './physics.js';
 
-// The canyon in the bridge challenge: floor stops here and starts again.
-export const GAP_LEFT = 860;
-export const GAP_RIGHT = 1100;
-export const FLAG_X = 1190;
+export { STEP };
 
-export const BALL_COLORS = ['#e74c3c', '#f39c12', '#3498db', '#2ecc71', '#9b59b6', '#1abc9c'];
-export const CRATE_COLOR = '#c98a3d';
-export const PLANK_COLOR = '#a9713a';
-export const WHEEL_COLOR = '#2c3e50';
-export const TARGET_COLOR = '#d63031';
+/** The playfield, in logical pixels: the renderer scales it to the window. */
+export const FIELD = { width: 1280, height: 860, groundY: 800 };
+/** The gap in the ground the bridge challenge must span. */
+export const CANYON = { x0: 860, x1: 1100 };
+/** Where the checkered flag stands, on the far bank of the canyon. */
+export const FLAG = { x: 1180, y: 800 };
 
-let nextId = 1;
+export const SCREEN_TITLE = 0;
+export const SCREEN_PLAY = 1;
+export const SCREEN_PAUSED = 2;
+export const SCREEN_WIN = 3;
 
-/** A fresh, empty yard. `seed` drives every random choice inside it. */
-export function createWorld(seed = 1) {
-  nextId = 1;
-  const world = {
-    seed,
-    rng: mulberry32(seed),
+export const MODE_FREE = 'free';
+export const MODE_CASTLE = 'castle';
+export const MODE_STAR = 'star';
+export const MODE_BRIDGE = 'bridge';
+
+export const EVENT_TARGET = 1;
+export const EVENT_STAR = 2;
+export const EVENT_BRIDGE = 4;
+export const EVENT_CASTLE = 8;
+export const EVENT_LOST = 16;
+export const EVENT_BOOM = 32;
+export const EVENT_SPRING = 64;
+
+export const TARGET_POINTS = 100;
+export const CASTLE_BONUS = 500;
+export const STAR_POINTS = 500;
+export const BRIDGE_POINTS = 500;
+
+const BOMB_RADIUS = 300;
+const BOMB_TARGET_RADIUS = 230;
+const BOMB_POWER = 950;
+const TARGET_FALL = 60; // how far a target must move from home to count as down
+const STAR_TOUCH = 48; // how close a ball must come to the star
+const LOST_Y = 900; // below this, in the canyon, a body is gone for good
+const GONE_Y = 1100; // below this, anywhere, a body is gone for good
+
+export const MODES = [
+  { id: MODE_FREE, label: 'Free play', hint: 'Build anything. Tools 1-6 spawn, 7 grabs, 8 erases, 9 pins.' },
+  { id: MODE_CASTLE, label: 'Castle', hint: 'Knock all 5 red targets down. Bombs work. 100 points each, +500 to clear.' },
+  { id: MODE_STAR, label: 'Star', hint: 'Drop a ball on the golden star. +500. A spring pad can help.' },
+  { id: MODE_BRIDGE, label: 'Bridge', hint: 'Span the canyon with planks (3), roll a wheel (4) to the flag. +500.' },
+];
+
+const KIND_STYLE = {
+  ball: { shape: 'circle', r: 26, rest: 0.35, fric: 0.4, color: '#ff7a3d' },
+  crate: { shape: 'box', w: 64, h: 64, rest: 0.08, fric: 0.6, color: '#a9743f' },
+  plank: { shape: 'box', w: 180, h: 16, rest: 0.08, fric: 0.55, color: '#d9a55c' },
+  wheel: { shape: 'circle', r: 30, rest: 0.25, fric: 0.12, color: '#333a45' },
+  bomb: { shape: 'circle', r: 26, rest: 0.2, fric: 0.4, fuse: 0.8, color: '#22262e' },
+  spring: { shape: 'box', w: 96, h: 24, rest: 0.1, fric: 0.5, fixed: true, color: '#37b6a9' },
+  target: { shape: 'box', w: 32, h: 32, rest: 0.1, fric: 0.5, color: '#e33e3e' },
+};
+
+export function createWorld(random) {
+  const state = {
+    mode: MODE_FREE,
     bodies: [],
-    rods: [], // swinging wreckers: { ax, ay, len, body }
-    particles: [],
-    time: 0,
-    gravity: { x: 0, y: 900 },
-    gravityName: 'Earth',
-    wind: 0,
-    windName: 'Calm',
-    paused: false,
-    shake: 0,
     score: 0,
-    challenge: 'castle', // 'castle' | 'star' | 'bridge' | 'free'
+    best: 0,
     targetsTotal: 0,
     targetsDown: 0,
-    challengeWon: false,
-    starTouched: false,
-    bridgeCrossed: false,
-    star: { x: YARD_W - 170, y: 150, r: 26 },
-    spawned: 0,
-    knocked: 0,
-    events: [], // { at, text } — recent moments for the HUD log
-    lastImpact: null,
+    starTaken: false,
+    starPos: null,
+    bridgeDone: false,
+    castleDone: false,
+    won: false,
+    time: 0,
+    steps: 0,
+    explosions: [],
+    grab: null,
+    pointer: { x: 640, y: 400 },
+    message: '',
   };
-  layGround(world, false);
-  return world;
-}
 
-/** The floor and the two side walls, all fixed bodies. `gap` opens the canyon. */
-export function layGround(world, gap) {
-  world.bodies = world.bodies.filter((b) => b.label !== 'ground' && b.label !== 'wall');
-  world.gap = gap;
-  const floor = (cx, w) => makeBody({
-    kind: 'box', x: cx, y: FLOOR_Y + 30, w, h: 60,
-    fixed: true, color: '#5d8a4a', label: 'ground', id: nextId++,
-  });
-  if (gap) {
-    world.bodies.push(floor((GAP_LEFT - 100) / 2, GAP_LEFT + 100));
-    world.bodies.push(floor((GAP_RIGHT + YARD_W + 100) / 2, YARD_W + 100 - GAP_RIGHT));
-  } else {
-    world.bodies.push(floor(YARD_W / 2, YARD_W + 200));
+  function groundBodies() {
+    return [
+      makeBody('ground', 'box', 430, 830, { w: 860, h: 60, fixed: true, color: '#4a3826' }),
+      makeBody('ground', 'box', 1190, 830, { w: 180, h: 60, fixed: true, color: '#4a3826' }),
+      makeBody('ground', 'box', -25, 400, { w: 50, h: 820, fixed: true, color: '#4a3826' }),
+      makeBody('ground', 'box', 1305, 400, { w: 50, h: 820, fixed: true, color: '#4a3826' }),
+    ];
   }
-  world.bodies.push(makeBody({
-    kind: 'box', x: -30, y: YARD_H / 2, w: 60, h: YARD_H * 2,
-    fixed: true, color: '#00000000', label: 'wall', id: nextId++,
-  }));
-  world.bodies.push(makeBody({
-    kind: 'box', x: YARD_W + 30, y: YARD_H / 2, w: 60, h: YARD_H * 2,
-    fixed: true, color: '#00000000', label: 'wall', id: nextId++,
-  }));
-}
 
-/** Empty the yard of every loose piece and reset the score. */
-export function clearYard(world) {
-  world.bodies = world.bodies.filter((b) => b.fixed);
-  world.rods = [];
-  world.particles = [];
-  world.score = 0;
-  world.targetsDown = 0;
-  world.targetsTotal = 0;
-  world.challengeWon = false;
-  world.starTouched = false;
-  world.bridgeCrossed = false;
-  world.spawned = 0;
-  world.knocked = 0;
-  world.events = [];
-}
-
-function note(world, text) {
-  world.events.unshift({ at: world.time, text });
-  if (world.events.length > 4) world.events.pop();
-}
-
-function addBody(world, body) {
-  if (world.bodies.length >= MAX_PARTS + 3) return null;
-  body.id = nextId++;
-  world.bodies.push(body);
-  world.spawned += 1;
-  return body;
-}
-
-/** Place a fully-specified body (exact size and position) in the world. */
-export function placeBody(world, body) {
-  return addBody(world, body);
-}
-
-/** Spawn one piece at (x, y) for the named tool. Returns the body or null. */
-export function spawnPart(world, tool, x, y) {
-  const rng = world.rng;
-  if (tool === 'ball') {
-    const r = 14 + rng() * 16;
-    return addBody(world, makeBody({
-      kind: 'circle', x, y, r, density: 0.0009, restitution: 0.55,
-      color: pick(rng, BALL_COLORS), label: 'ball',
-    }));
-  }
-  if (tool === 'crate') {
-    const s = 34 + rng() * 16;
-    return addBody(world, makeBody({
-      kind: 'box', x, y, w: s, h: s, density: 0.0011, restitution: 0.12,
-      color: CRATE_COLOR, label: 'crate',
-    }));
-  }
-  if (tool === 'plank') {
-    const len = 110 + rng() * 60;
-    return addBody(world, makeBody({
-      kind: 'box', x, y, w: len, h: 14, angle: (rng() - 0.5) * 0.6,
-      density: 0.0008, restitution: 0.1, friction: 0.7,
-      color: PLANK_COLOR, label: 'plank',
-    }));
-  }
-  if (tool === 'wheel') {
-    return addBody(world, makeBody({
-      kind: 'circle', x, y, r: 30, density: 0.0016, restitution: 0.3,
-      friction: 0.9, color: WHEEL_COLOR, label: 'wheel',
-    }));
-  }
-  if (tool === 'target') {
-    const body = addBody(world, makeBody({
-      kind: 'box', x, y, w: 36, h: 36, density: 0.001, restitution: 0.1,
-      color: TARGET_COLOR, label: 'target',
-    }));
-    if (body) world.targetsTotal += 1;
-    return body;
-  }
-  if (tool === 'wrecker') {
-    // A heavy steel ball hung from a crane arm above the drop point.
-    const anchorX = Math.max(120, Math.min(YARD_W - 120, x));
-    const anchorY = 40;
-    const len = Math.max(120, y - anchorY);
-    const ball = addBody(world, makeBody({
-      kind: 'circle', x: anchorX, y: anchorY + len, r: 34, density: 0.004,
-      restitution: 0.2, friction: 0.4, color: '#3d4451', label: 'wrecker',
-    }));
-    if (!ball) return null;
-    world.rods.push({ ax: anchorX, ay: anchorY, len, body: ball });
-    return ball;
-  }
-  return null;
-}
-
-/** The topmost loose body near (x, y), or null. Pinned bodies count too,
- * so the pin tool can release them again. */
-export function bodyAt(world, x, y) {
-  for (let i = world.bodies.length - 1; i >= 0; i -= 1) {
-    const b = world.bodies[i];
-    if (b.fixed && !b.pinned) continue;
-    if (b.kind === 'circle') {
-      if ((b.x - x) ** 2 + (b.y - y) ** 2 <= (b.r + 6) ** 2) return b;
-    } else if (Math.abs(b.x - x) <= b.w / 2 + 6 && Math.abs(b.y - y) <= b.h / 2 + 6) {
-      return b;
-    }
-  }
-  return null;
-}
-
-/** Pin a body in place, or release a pinned one. Returns true when it changed. */
-export function pinAt(world, x, y) {
-  const body = bodyAt(world, x, y);
-  if (!body) return false;
-  setPinned(body, !body.pinned);
-  burst(world, x, y, body.pinned ? '#ffd93d' : '#bbbbbb', 8, 140);
-  note(world, body.pinned ? 'Pinned in place — click again to release.' : 'Pin released.');
-  return true;
-}
-
-/** Remove the topmost loose body near (x, y). Returns true when one went. */
-export function eraseAt(world, x, y) {
-  const body = bodyAt(world, x, y);
-  if (!body) return false;
-  if (body.label === 'target') world.targetsTotal -= 1;
-  world.bodies.splice(world.bodies.indexOf(body), 1);
-  world.rods = world.rods.filter((rod) => rod.body !== body);
-  burst(world, x, y, '#bbbbbb', 10, 160);
-  return true;
-}
-
-/** A bomb goes off at (x, y): a radial shove, sparks, smoke and a shake. */
-export function explode(world, x, y) {
-  const radius = 260;
-  const power = 900;
-  for (const b of world.bodies) {
-    if (b.fixed || b.invMass === 0) continue;
-    const dx = b.x - x;
-    const dy = b.y - y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > radius + 40) continue;
-    const fall = 1 - Math.min(1, dist / (radius + 40));
-    // A velocity kick, not a raw impulse: light pieces fly, heavy ones budge.
-    const kick = (power * fall + 260) / Math.sqrt(1 + (1 / b.invMass) * 0.15);
-    const nx = dist === 0 ? 0 : dx / dist;
-    const ny = dist === 0 ? -1 : dy / dist;
-    b.vx += nx * kick;
-    b.vy += ny * kick - 170 * fall;
-    b.av += (world.rng() - 0.5) * 6;
-  }
-  burst(world, x, y, '#ff9f1c', 26, 420);
-  burst(world, x, y, '#ff5a3c', 18, 320);
-  burst(world, x, y, '#666666', 12, 180);
-  world.shake = 14;
-  note(world, 'BOOM! A bomb went off.');
-}
-
-/** A spray of short-lived dots, for impacts, bombs and confetti. */
-export function burst(world, x, y, color, count, speed) {
-  for (let i = 0; i < count; i += 1) {
-    const a = world.rng() * Math.PI * 2;
-    const v = speed * (0.3 + world.rng() * 0.7);
-    world.particles.push({
-      x, y,
-      vx: Math.cos(a) * v,
-      vy: Math.sin(a) * v - 60,
-      life: 0.5 + world.rng() * 0.5,
-      age: 0,
-      size: 2 + world.rng() * 4,
-      color,
+  function spawn(kind, x, y, opts = {}) {
+    const style = KIND_STYLE[kind];
+    if (!style) return null;
+    const body = makeBody(kind, style.shape, x, y, {
+      ...style,
+      ...opts,
     });
-  }
-  if (world.particles.length > 600) world.particles.splice(0, world.particles.length - 600);
-}
-
-/** Build the castle challenge: a red-target fort on the right of the yard. */
-export function buildCastle(world) {
-  clearYard(world);
-  layGround(world, false);
-  world.challenge = 'castle';
-  const gy = FLOOR_Y;
-  // Every piece is placed at exact size and height, so the fort stands
-  // still until the player knocks it down: 40x40 crates stacked touching,
-  // a 200-long beam across both tower tops, targets sitting on top.
-  const crateAt = (x, y) => addBody(world, makeBody({
-    kind: 'box', x, y, w: 40, h: 40, density: 0.0011, restitution: 0.12,
-    color: CRATE_COLOR, label: 'crate',
-  }));
-  const targetAt = (x, y) => {
-    const body = addBody(world, makeBody({
-      kind: 'box', x, y, w: 36, h: 36, density: 0.001, restitution: 0.1,
-      color: TARGET_COLOR, label: 'target',
-    }));
-    if (body) world.targetsTotal += 1;
+    state.bodies.push(body);
     return body;
-  };
-  const tower = (cx) => {
-    crateAt(cx, gy - 20);
-    crateAt(cx, gy - 60);
-    crateAt(cx, gy - 100);
-    targetAt(cx, gy - 138);
-  };
-  tower(830);
-  tower(990);
-  addBody(world, makeBody({
-    kind: 'box', x: 910, y: gy - 127, w: 200, h: 14, density: 0.0008,
-    restitution: 0.1, friction: 0.7, color: PLANK_COLOR, label: 'plank',
-  }));
-  targetAt(910, gy - 152);
-  targetAt(870, gy - 18);
-  targetAt(950, gy - 18);
-  crateAt(910, gy - 20);
-  note(world, 'Challenge: knock every red target off the castle!');
-}
-
-/** Build the star challenge: a gold star floats high; tower up and touch it. */
-export function buildStar(world) {
-  clearYard(world);
-  layGround(world, false);
-  world.challenge = 'star';
-  // A few starter crates so the player is not starting from bare ground,
-  // placed exactly so they sit still: two 40x40 crates and a beam on top.
-  addBody(world, makeBody({
-    kind: 'box', x: 300, y: FLOOR_Y - 20, w: 40, h: 40, density: 0.0011,
-    restitution: 0.12, color: CRATE_COLOR, label: 'crate',
-  }));
-  addBody(world, makeBody({
-    kind: 'box', x: 344, y: FLOOR_Y - 20, w: 40, h: 40, density: 0.0011,
-    restitution: 0.12, color: CRATE_COLOR, label: 'crate',
-  }));
-  addBody(world, makeBody({
-    kind: 'box', x: 322, y: FLOOR_Y - 47, w: 120, h: 14, density: 0.0008,
-    restitution: 0.1, friction: 0.7, color: PLANK_COLOR, label: 'plank',
-  }));
-  note(world, 'Challenge: build a tower and touch the gold star!');
-}
-
-/** Build the bridge challenge: a canyon splits the yard; span it, roll over. */
-export function buildBridge(world) {
-  clearYard(world);
-  layGround(world, true);
-  world.challenge = 'bridge';
-  // Starter materials on the near edge: two planks stacked flat, a crate
-  // and one wheel ready to roll. Placed exactly, so nothing shifts.
-  addBody(world, makeBody({
-    kind: 'box', x: 700, y: FLOOR_Y - 7, w: 140, h: 14, density: 0.0008,
-    restitution: 0.1, friction: 0.7, color: PLANK_COLOR, label: 'plank',
-  }));
-  addBody(world, makeBody({
-    kind: 'box', x: 700, y: FLOOR_Y - 24, w: 140, h: 14, density: 0.0008,
-    restitution: 0.1, friction: 0.7, color: PLANK_COLOR, label: 'plank',
-  }));
-  addBody(world, makeBody({
-    kind: 'box', x: 620, y: FLOOR_Y - 20, w: 40, h: 40, density: 0.0011,
-    restitution: 0.12, color: CRATE_COLOR, label: 'crate',
-  }));
-  spawnPart(world, 'wheel', 300, FLOOR_Y - 30);
-  note(world, 'Challenge: bridge the canyon and roll a wheel to the flag!');
-}
-
-/** Switch the gravity preset. */
-export function setGravity(world, name) {
-  const presets = {
-    Earth: { x: 0, y: 900 },
-    Moon: { x: 0, y: 320 },
-    Zero: { x: 0, y: 0 },
-    Flip: { x: 0, y: -900 },
-  };
-  world.gravity = presets[name] ?? presets.Earth;
-  world.gravityName = name;
-  note(world, `Gravity: ${name}.`);
-}
-
-/** Cycle the wind: calm, breeze left, gale right. */
-export function cycleWind(world) {
-  const order = [
-    { name: 'Calm', value: 0 },
-    { name: 'Breeze ←', value: -120 },
-    { name: 'Gale →', value: 260 },
-  ];
-  const next = order[(order.findIndex((o) => o.name === world.windName) + 1) % order.length];
-  world.wind = next.value;
-  world.windName = next.name;
-  note(world, `Wind: ${next.name}.`);
-}
-
-// ---- the tick --------------------------------------------------------------
-
-/** Advance the world by `dt` seconds (one fixed step of FIXED_DT in practice). */
-export function stepWorld(world, dt) {
-  world.time += dt;
-  if (world.shake > 0) world.shake = Math.max(0, world.shake - dt * 26);
-  const bodies = world.bodies;
-  for (const b of bodies) {
-    if (b.fixed) continue;
-    b.vy += world.gravity.y * dt;
-    b.vx += (world.gravity.x + world.wind) * dt;
-    // A whisper of air drag keeps fast spins from running away.
-    b.vx *= 0.9995;
-    b.vy *= 0.9995;
-    b.av *= 0.999;
-    b.x += b.vx * dt;
-    b.y += b.vy * dt;
-    b.angle += b.av * dt;
   }
-  // Wrecker rods: pin each ball to its anchor at a fixed distance.
-  for (const rod of world.rods) {
-    const b = rod.body;
-    const dx = b.x - rod.ax;
-    const dy = b.y - rod.ay;
-    const dist = Math.hypot(dx, dy);
-    if (dist === 0) continue;
-    const diff = (dist - rod.len) / dist;
-    b.x -= dx * diff;
-    b.y -= dy * diff;
-    const nx = dx / dist;
-    const ny = dy / dist;
-    const radial = b.vx * nx + b.vy * ny;
-    b.vx -= nx * radial;
-    b.vy -= ny * radial;
+
+  function buildFree() {
+    // A starter tower with a ball balanced on top, a spring pad, and a wheel.
+    spawn('crate', 300, 768);
+    spawn('crate', 300, 704);
+    spawn('crate', 300, 640);
+    spawn('plank', 300, 600);
+    spawn('ball', 300, 566);
+    spawn('spring', 700, 788);
+    spawn('wheel', 900, 770);
+    spawn('crate', 150, 768);
+    spawn('crate', 1150, 768);
   }
-  // Collisions, three passes so stacks settle instead of jittering. The
-  // first pass also records the hardest hit, for the thud sound and dust.
-  world.lastImpact = null;
-  for (let pass = 0; pass < 3; pass += 1) {
-    for (let i = 0; i < bodies.length; i += 1) {
-      for (let j = i + 1; j < bodies.length; j += 1) {
-        const a = bodies[i];
-        const c = bodies[j];
-        if (a.invMass === 0 && c.invMass === 0) continue;
-        // Cheap reject for two circles far apart on the x axis.
-        if (a.kind === 'circle' && c.kind === 'circle' && Math.abs(a.x - c.x) > a.r + c.r + 4) continue;
-        const contact = findContact(a, c);
-        if (!contact) continue;
-        if (pass === 0) {
-          const speed = Math.hypot(a.vx - c.vx, a.vy - c.vy);
-          if (speed > 260 && (!world.lastImpact || speed > world.lastImpact.speed)) {
-            world.lastImpact = { speed, x: contact.px, y: contact.py };
-          }
+
+  function buildCastle() {
+    // A pyramid of crates with a plank cap and five red targets on top.
+    // Every piece sits exactly on the piece below it: no overlaps, so the
+    // castle stands still until the player acts.
+    spawn('crate', 520, 768);
+    spawn('crate', 600, 768);
+    spawn('crate', 680, 768);
+    spawn('crate', 560, 704);
+    spawn('crate', 640, 704);
+    spawn('plank', 600, 664, { w: 120 });
+    spawn('target', 560, 640);
+    spawn('target', 600, 640);
+    spawn('target', 640, 640);
+    spawn('target', 505, 720);
+    spawn('target', 695, 720);
+    state.targetsTotal = 5;
+  }
+
+  function buildStar() {
+    // A little pedestal with the golden star floating above it.
+    spawn('crate', 640, 768);
+    spawn('crate', 640, 704);
+    spawn('plank', 640, 664, { w: 120 });
+    spawn('crate', 480, 768);
+    spawn('spring', 900, 788);
+    spawn('ball', 200, 774);
+    state.starPos = { x: 640, y: 600, r: 36 };
+  }
+
+  function buildBridge() {
+    // An empty yard: the player builds the crossing. One plank and one wheel
+    // are left on the near bank to get started.
+    spawn('plank', 300, 792);
+    spawn('wheel', 180, 770);
+  }
+
+  function modeInfo(mode) {
+    return MODES.find((m) => m.id === mode) ?? MODES[0];
+  }
+
+  function reset(mode = MODE_FREE) {
+    state.mode = mode;
+    state.bodies = groundBodies();
+    state.score = 0;
+    state.targetsTotal = 0;
+    state.targetsDown = 0;
+    state.starTaken = false;
+    state.starPos = null;
+    state.bridgeDone = false;
+    state.castleDone = false;
+    state.won = false;
+    state.time = 0;
+    state.steps = 0;
+    state.explosions = [];
+    state.grab = null;
+    state.message = modeInfo(mode).hint;
+    if (mode === MODE_CASTLE) buildCastle();
+    else if (mode === MODE_STAR) buildStar();
+    else if (mode === MODE_BRIDGE) buildBridge();
+    else buildFree();
+  }
+
+  function detonate(bomb) {
+    if (!bomb || bomb.dead) return 0;
+    bomb.dead = true;
+    state.explosions.push({ x: bomb.x, y: bomb.y, age: 0 });
+    for (const body of state.bodies) {
+      if (body.dead || body.fixed || body.pinned) continue;
+      const dx = body.x - bomb.x;
+      const dy = body.y - bomb.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= BOMB_RADIUS) continue;
+      const strength = (1 - dist / BOMB_RADIUS) * BOMB_POWER;
+      const nx = dist > 1 ? dx / dist : 0;
+      const ny = dist > 1 ? dy / dist : -1;
+      body.vx += nx * strength;
+      body.vy += ny * strength - 150;
+      body.va += ((body.id * 37) % 10 - 5) * 0.6;
+      if (body.kind === 'target' && dist < BOMB_TARGET_RADIUS) body.dead = true;
+    }
+    return EVENT_BOOM;
+  }
+
+  function launchSprings() {
+    let events = 0;
+    for (const pad of state.bodies) {
+      if (pad.dead || pad.kind !== 'spring') continue;
+      const top = pad.y - pad.h / 2;
+      for (const body of state.bodies) {
+        if (body.dead || body.fixed || body.pinned || body.springCd > 0) continue;
+        if (body.kind === 'spring') continue;
+        const half = body.shape === 'circle' ? body.r : Math.max(body.w, body.h) / 2;
+        const bottom = body.y + half;
+        const overPad =
+          body.x > pad.x - pad.w / 2 - 10 && body.x < pad.x + pad.w / 2 + 10;
+        if (overPad && bottom >= top - 6 && bottom <= top + 26 && body.vy > -100) {
+          body.vy = -1050;
+          body.vx *= 0.6;
+          body.springCd = 0.3;
+          events |= EVENT_SPRING;
         }
-        solveContact(a, c, contact);
       }
     }
+    return events;
   }
-  if (world.lastImpact && world.rng() < 0.5) {
-    burst(world, world.lastImpact.x, world.lastImpact.y, '#d8cfc0', 3, 90);
-  }
-  // Targets: a red block counts as down once it has fallen off its perch.
-  for (const b of bodies) {
-    if (b.label !== 'target' || b.countedDown) continue;
-    if (b.y > FLOOR_Y - 10 || Math.abs(b.angle) > 0.9) {
-      b.countedDown = true;
-      world.targetsDown += 1;
-      world.score += 100;
-      world.knocked += 1;
-      burst(world, b.x, b.y, '#ff5a5a', 14, 240);
-      note(world, `Target down! ${world.targetsDown}/${world.targetsTotal}`);
-      if (world.challenge === 'castle' && world.targetsDown >= world.targetsTotal && world.targetsTotal > 0) {
-        world.challengeWon = true;
-        world.score += 500;
-        burst(world, YARD_W / 2, 240, '#ffd93d', 60, 420);
-        burst(world, YARD_W / 2, 240, '#6bcbef', 40, 360);
-        note(world, 'CASTLE DOWN! +500 bonus.');
-      }
-    }
-  }
-  // The star: touching it wins the tower challenge.
-  if (world.challenge === 'star' && !world.starTouched) {
-    for (const b of bodies) {
-      if (b.fixed) continue;
-      const d = Math.hypot(b.x - world.star.x, b.y - world.star.y);
-      const reach = (b.kind === 'circle' ? b.r : 30) + world.star.r;
-      if (d < reach) {
-        world.starTouched = true;
-        world.challengeWon = true;
-        world.score += 500;
-        burst(world, world.star.x, world.star.y, '#ffd93d', 60, 420);
-        note(world, 'You touched the star! +500 bonus.');
-        break;
-      }
-    }
-  }
-  // The bridge: a wheel that makes it to the far side wins.
-  if (world.challenge === 'bridge' && !world.bridgeCrossed) {
-    for (const b of bodies) {
-      if (b.label !== 'wheel' || b.fixed) continue;
-      if (b.x > GAP_RIGHT + 30 && b.y < FLOOR_Y - 5) {
-        world.bridgeCrossed = true;
-        world.challengeWon = true;
-        world.score += 500;
-        burst(world, FLAG_X, FLOOR_Y - 60, '#ffd93d', 60, 420);
-        note(world, 'You crossed the canyon! +500 bonus.');
-        break;
-      }
-    }
-  }
-  // Sweep up bodies that fell out of the world — off the bottom, or down
-  // into the canyon when the bridge challenge has one.
-  for (let i = bodies.length - 1; i >= 0; i -= 1) {
-    const b = bodies[i];
-    if (b.fixed) continue;
-    const inPit = world.gap && b.x > GAP_LEFT && b.x < GAP_RIGHT && b.y > FLOOR_Y + 40;
-    if (inPit) {
-      if (b.label === 'target' && !b.countedDown) {
-        b.countedDown = true;
-        world.targetsDown += 1;
-        world.score += 100;
-      }
-      bodies.splice(i, 1);
-      world.rods = world.rods.filter((rod) => rod.body !== b);
-      continue;
-    }
-    if (keepInBounds(b, YARD_W, YARD_H)) {
-      if (b.label === 'target' && !b.countedDown) {
-        b.countedDown = true;
-        world.targetsDown += 1;
-        world.score += 100;
-      }
-      bodies.splice(i, 1);
-      world.rods = world.rods.filter((rod) => rod.body !== b);
-    }
-  }
-  // Age the particles.
-  for (let i = world.particles.length - 1; i >= 0; i -= 1) {
-    const p = world.particles[i];
-    p.age += dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.vy += 500 * dt;
-    if (p.age >= p.life) world.particles.splice(i, 1);
-  }
-}
 
-/** How many movable pieces are in the yard right now. */
-export function partCount(world) {
-  return world.bodies.filter((b) => !b.fixed).length;
+  function countTargets() {
+    let events = 0;
+    for (const body of state.bodies) {
+      if (body.kind !== 'target' || body.counted) continue;
+      const moved = Math.hypot(body.x - body.homeX, body.y - body.homeY);
+      if (body.dead || moved > TARGET_FALL || body.y > LOST_Y) {
+        body.counted = true;
+        state.targetsDown += 1;
+        state.score += TARGET_POINTS;
+        events |= EVENT_TARGET;
+      }
+    }
+    if (
+      state.mode === MODE_CASTLE &&
+      !state.castleDone &&
+      state.targetsTotal > 0 &&
+      state.targetsDown >= state.targetsTotal
+    ) {
+      state.castleDone = true;
+      state.won = true;
+      state.score += CASTLE_BONUS;
+      state.message = 'Castle cleared! +500 bonus.';
+      events |= EVENT_CASTLE;
+    }
+    return events;
+  }
+
+  function checkStar() {
+    if (!state.starPos || state.starTaken) return 0;
+    for (const body of state.bodies) {
+      if (body.dead || body.kind !== 'ball') continue;
+      const dist = Math.hypot(body.x - state.starPos.x, body.y - state.starPos.y);
+      if (dist < state.starPos.r + body.r - 6) {
+        state.starTaken = true;
+        state.won = true;
+        state.score += STAR_POINTS;
+        state.message = 'Star touched! +500.';
+        return EVENT_STAR;
+      }
+    }
+    return 0;
+  }
+
+  function checkBridge() {
+    if (state.mode !== MODE_BRIDGE || state.bridgeDone) return 0;
+    for (const body of state.bodies) {
+      if (body.dead || body.kind !== 'wheel') continue;
+      if (body.x > FLAG.x - 30 && body.y < FIELD.groundY - 10) {
+        state.bridgeDone = true;
+        state.won = true;
+        state.score += BRIDGE_POINTS;
+        state.message = 'The wheel reached the flag! +500.';
+        return EVENT_BRIDGE;
+      }
+    }
+    return 0;
+  }
+
+  function sweepLost() {
+    let events = 0;
+    for (const body of state.bodies) {
+      if (body.dead || body.fixed || body.pinned) continue;
+      const inCanyon = body.x > CANYON.x0 - 20 && body.x < CANYON.x1 + 20;
+      if ((inCanyon && body.y > LOST_Y) || body.y > GONE_Y) {
+        body.dead = true;
+        events |= EVENT_LOST;
+      }
+    }
+    return events;
+  }
+
+  /**
+   * One fixed step. Returns the EVENT_* flags for what happened, so the
+   * caller can play sounds and announce without the world knowing how.
+   */
+  function step(dt) {
+    let events = 0;
+    state.time += dt;
+    state.steps += 1;
+    for (const body of state.bodies) {
+      if (body.dead || body.kind !== 'bomb' || body.fuse <= 0) continue;
+      body.fuse -= dt;
+      if (body.fuse <= 0) events |= detonate(body);
+    }
+    if (state.grab && !state.grab.body.dead) {
+      const held = state.grab.body;
+      const ax = (state.grab.tx - held.x) * 90 - held.vx * 16;
+      const ay = (state.grab.ty - held.y) * 90 - held.vy * 16;
+      const magnitude = Math.hypot(ax, ay);
+      const cap = 9000;
+      const scale = magnitude > cap ? cap / magnitude : 1;
+      held.vx += ax * scale * dt;
+      held.vy += ay * scale * dt;
+    }
+    stepPhysics(state.bodies, dt);
+    events |= launchSprings();
+    events |= checkStar();
+    events |= countTargets();
+    events |= checkBridge();
+    events |= sweepLost();
+    for (const boom of state.explosions) boom.age += dt;
+    state.explosions = state.explosions.filter((boom) => boom.age < 1.5);
+    if (state.grab && state.grab.body.dead) state.grab = null;
+    state.bodies = state.bodies.filter((body) => !body.dead);
+    return events;
+  }
+
+  function grabAt(x, y) {
+    const body = nearestBody(state.bodies, x, y, 70);
+    if (!body || body.pinned) return null;
+    state.grab = { body, tx: x, ty: y };
+    return body;
+  }
+
+  function dragTo(x, y) {
+    state.pointer.x = x;
+    state.pointer.y = y;
+    if (state.grab) {
+      state.grab.tx = x;
+      state.grab.ty = y;
+    }
+  }
+
+  function releaseGrab() {
+    state.grab = null;
+  }
+
+  function eraseAt(x, y) {
+    const body = nearestBody(state.bodies, x, y, 50);
+    if (!body) return false;
+    body.dead = true;
+    state.bodies = state.bodies.filter((item) => !item.dead);
+    return true;
+  }
+
+  function togglePinAt(x, y) {
+    const body = nearestBody(state.bodies, x, y, 60);
+    if (!body) return null;
+    if (body.pinned) unpinBody(body);
+    else pinBody(body);
+    return body;
+  }
+
+  function bodyAt(x, y) {
+    for (let i = state.bodies.length - 1; i >= 0; i -= 1) {
+      const body = state.bodies[i];
+      if (!body.dead && body.kind !== 'ground' && pointInBody(body, x, y)) return body;
+    }
+    return null;
+  }
+
+  function worldHash() {
+    return `${hashBodies(state.bodies)}|${state.score}|${state.targetsDown}|${state.starTaken ? 1 : 0}|${state.bridgeDone ? 1 : 0}`;
+  }
+
+  reset(MODE_FREE);
+  return {
+    state,
+    reset,
+    step,
+    spawn,
+    detonate,
+    grabAt,
+    dragTo,
+    releaseGrab,
+    eraseAt,
+    togglePinAt,
+    bodyAt,
+    worldHash,
+    modeInfo,
+  };
 }

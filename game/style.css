@@ -1,197 +1,109 @@
-/* CRASHYARD's page chrome: a dark toolbar, a bright yard, a small HUD. */
-* { box-sizing: border-box; }
-
 html, body {
   margin: 0;
-  padding: 0;
   height: 100%;
-  background: #1d2733;
-  color: #eef2f5;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-
-#app {
-  height: 100vh;
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 8px 10px 10px;
-  display: flex;
-  flex-direction: column;
-}
-
-#toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  background: #26313e;
-  border-radius: 10px;
-  flex: none;
-}
-
-#brand {
-  font-weight: 800;
-  font-size: 20px;
-  letter-spacing: 1px;
-  color: #ffd93d;
-  margin-right: 6px;
-  white-space: nowrap;
-}
-
-.group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 0 8px;
-  border-left: 1px solid #3a4a5a;
-}
-
-.group:first-of-type { border-left: none; }
-
-button {
-  background: #3a4a5a;
-  color: #eef2f5;
-  border: 1px solid #4d6072;
-  border-radius: 7px;
-  padding: 7px 10px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-button:hover { background: #4d6072; }
-
-button:focus-visible {
-  outline: 2px solid #ffd93d;
-  outline-offset: 1px;
-}
-
-button.active {
-  background: #ffd93d;
-  color: #1d2733;
-  border-color: #ffd93d;
-}
-
-/* Challenge buttons get the gold accent, so the goals stand out from tools. */
-#btn-castle.active,
-#btn-star.active,
-#btn-bridge.active,
-#btn-free.active {
-  background: #2ecc71;
-  border-color: #2ecc71;
-  color: #12261a;
-}
-
-#tool-label {
-  margin: 6px 2px 5px;
-  font-size: 13px;
-  color: #b8c6d2;
-  flex: none;
-}
-
-#stage {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  aspect-ratio: 16 / 9;
-  width: 100%;
-  max-height: 100%;
-  margin: auto;
-  border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
-  background: #16202b;
+  background: #10141e;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 #game {
-  display: block;
+  position: fixed;
+  inset: 0;
   width: 100%;
   height: 100%;
-  background: #bfe6fb;
+  display: block;
   touch-action: none;
   cursor: crosshair;
 }
 
-/* In screenshot mode the tool hint and the footer leave, so the whole yard
-   fits in one 1280x720 frame with the toolbar. */
-body.shot #tool-label,
-body.shot #about {
-  display: none;
-}
-
-#hud {
-  position: absolute;
-  top: 10px;
-  left: 10px;
+/* The toolbar floats over the top of the yard, translucent so the sky shows through. */
+#toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  background: rgba(16, 20, 30, 0.82);
+  color: #f2ede4;
+  box-sizing: border-box;
 }
 
-#hud span {
-  background: rgba(29, 39, 51, 0.82);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  padding: 5px 9px;
-  border-radius: 6px;
-}
-
-#hud-challenge {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  background: rgba(29, 39, 51, 0.82);
-  color: #ffd93d;
-  font-size: 13px;
-  font-weight: 700;
-  padding: 5px 9px;
-  border-radius: 6px;
-}
-
-#hud-log {
-  position: absolute;
-  left: 10px;
-  bottom: 34px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #fff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-}
-
-#hud-log div { margin-top: 2px; }
-
-#banner {
-  position: absolute;
-  top: 38%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  background: rgba(255, 217, 61, 0.95);
-  color: #1d2733;
-  font-size: 24px;
+.brand {
   font-weight: 800;
-  padding: 16px 26px;
-  border-radius: 12px;
-  text-align: center;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
-  max-width: 80%;
+  letter-spacing: 0.12em;
+  color: #ffd94a;
+  font-size: 15px;
+  margin-right: 4px;
 }
 
-#help {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.85);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+.group {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
-#about {
-  margin-top: 8px;
+#toolbar button {
+  appearance: none;
+  border: 1px solid #4a5468;
+  background: #252b38;
+  color: #eef1f5;
+  font: inherit;
   font-size: 13px;
-  line-height: 1.5;
-  color: #b8c6d2;
-  flex: none;
+  padding: 5px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#toolbar button:hover {
+  background: #333c4e;
+  border-color: #6b7688;
+}
+
+#toolbar button:focus-visible {
+  outline: 2px solid #ffd94a;
+  outline-offset: 2px;
+}
+
+#toolbar button.active {
+  background: #ffd94a;
+  border-color: #ffd94a;
+  color: #20180a;
+  font-weight: 700;
+}
+
+#score {
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffd94a;
+  white-space: nowrap;
+}
+
+/* Read aloud, never shown: the status line screen readers announce. */
+#status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 700px) {
+  .brand {
+    font-size: 13px;
+  }
+  #toolbar button {
+    font-size: 12px;
+    padding: 4px 7px;
+  }
+  #score {
+    font-size: 12px;
+  }
 }

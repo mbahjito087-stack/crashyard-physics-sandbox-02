@@ -1,28 +1,24 @@
-// Seeded randomness for CRASHYARD.
-// One small job: hand the game a repeatable stream of numbers from a single
-// integer seed, so one seed always builds the same yard and the same
-// screenshot. Nothing in the game rolls dice except through here.
-export function mulberry32(seed) {
-  let state = (seed >>> 0) || 0x9e3779b9;
+// A small seeded random number generator: the same seed always gives the same
+// sequence, which is what makes the staged scenes repeatable and the simulation
+// deterministic. mulberry32: fast, tiny, and good enough for a toybox game.
+
+export function makeRng(seed) {
+  let state = seed | 0;
+  if (state === 0) state = 0x9e3779b9;
   return function next() {
     state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    let mix = Math.imul(state ^ (state >>> 15), 1 | state);
+    mix = (mix + Math.imul(mix ^ (mix >>> 7), 61 | mix)) ^ mix;
+    return ((mix ^ (mix >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-/** Pick one element of `items` using the stream. */
+/** A random value in [low, high). */
+export function range(rng, low, high) {
+  return low + rng() * (high - low);
+}
+
+/** Pick one element of `items` using `rng`. */
 export function pick(rng, items) {
   return items[Math.floor(rng() * items.length)];
-}
-
-/** A float in [min, max) from the stream. */
-export function floatBetween(rng, min, max) {
-  return min + rng() * (max - min);
-}
-
-/** A whole number in [min, max] from the stream. */
-export function intBetween(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
 }

@@ -1,28 +1,40 @@
-// CRASHYARD's hand-in program. Node 22, standard library only.
+// CRASHYARD hand-in (Node 22, standard library only): the game is this
+// directory's game/ folder, plain static files a desktop browser loads
+// offline, and this program hands it in. It copies game/ and screenshots/
+// from beside this file to /output and writes /output/dossier.json, the
+// summary the judge reads, with the vendored make.fun library.
 //
-// What it does: gather game/ and screenshots/ from the repository root
-// next to this file, lay them out under /output, and write the dossier the
-// sealed scorer reads — /output/dossier.json — using the vendored make.fun
-// library in vendor/makefun-game.ts. The grader runs this program twice
-// and demands byte-identical output both times, so there is no clock, no
-// random choice and no network anywhere in here.
-//
-// To run it by hand outside the grader, point MAKEFUN_OUTPUT_DIR at a
-// scratch folder first:
+// Serve it locally with `node serve.ts`, then open http://localhost:8080.
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier, DossierError } from './vendor/makefun-game.ts';
+import {
+  DOSSIER_MAX_BYTES,
+  DOSSIER_MAX_IMAGES,
+  DossierError,
+  GAME_PATH_MAX_BYTES,
+  buildDossier,
+  type DossierCaps,
+} from './vendor/makefun-game.ts';
 
-// Where the repository root is, and where the output goes.
-const repoRoot = dirname(fileURLToPath(import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-// The scorer's caps, straight from the kit's RULES.txt: dossier text at
-// most 160 KiB, at most four screenshots of 256 KiB each, game/ at most
-// 993 files and directories totalling 48 MiB, no path over 1000 bytes.
-const DOSSIER_OPTIONS = {
+mkdirSync(out, { recursive: true });
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+}
+
+// The scorer's own caps: only text_max_bytes shapes the bytes; the others
+// refuse an entry the scorer would refuse (more than 4 screenshots or one
+// over 256 KiB; more than 993 files in game/ or 48 MiB of game files, or a
+// path under game/ over 1000 bytes).
+const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -30,27 +42,19 @@ const DOSSIER_OPTIONS = {
   game_path_max_bytes: 1000,
 };
 
-function copyTree(source, target) {
-  cpSync(join(repoRoot, source), join(outputDir, target), { recursive: true });
-}
-
-function handIn() {
-  mkdirSync(outputDir, { recursive: true });
-  copyTree('game', 'game');
-  mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
-  if (existsSync(join(repoRoot, 'screenshots'))) {
-    copyTree('screenshots', 'screenshots');
-  }
-  const dossier = buildDossier(outputDir, DOSSIER_OPTIONS);
-  writeFileSync(join(outputDir, 'dossier.json'), dossier);
-  console.log('dossier.json written to', outputDir);
-}
-
 try {
-  handIn();
+  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+  console.log(`handed in: ${out}/dossier.json`);
 } catch (err) {
   if (err instanceof DossierError) {
     console.error(`main.ts: no dossier.json written: ${err.message}`);
+    console.error(
+      `caps in force: text ${caps.text_max_bytes} bytes, ` +
+        `screenshots at most ${Math.min(caps.screenshots?.max ?? DOSSIER_MAX_IMAGES, DOSSIER_MAX_IMAGES)} ` +
+        `of ${Math.min(caps.screenshots?.max_bytes ?? DOSSIER_MAX_BYTES, DOSSIER_MAX_BYTES)} bytes, ` +
+        `game/ at most ${caps.game_max_files} files / ${caps.game_max_bytes} bytes / ` +
+        `${Math.min(caps.game_path_max_bytes ?? GAME_PATH_MAX_BYTES, GAME_PATH_MAX_BYTES)}-byte paths`,
+    );
     process.exitCode = 1;
   } else {
     throw err;
